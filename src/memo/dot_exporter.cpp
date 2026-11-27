@@ -58,17 +58,17 @@ std::string DotExporter::ToDot(const Memo& memo, const Catalog* catalog) {
                 << "\", shape=box, style=\"filled\", fillcolor=\"#FFFFFF\"];\n";
         }
 
+        auto winner_it = group.winners.find(PropertySet::Empty());
         for (ExprId eid : group.physical_exprs) {
             const GroupExpression& expr = memo.GetExpression(eid);
             if (expr.is_deleted) continue;
-            bool is_winner = group.best_unconstrained_winner.has_value() &&
-                             group.best_unconstrained_winner->expr_id == eid;
+            bool is_winner =
+                winner_it != group.winners.end() && winner_it->second.expr_id == eid;
             std::string label =
                 "E" + std::to_string(eid.value) + ": " + OperatorToString(expr.op, catalog);
             if (is_winner) {
                 std::ostringstream cost_ss;
-                cost_ss << std::fixed << std::setprecision(2)
-                        << group.best_unconstrained_winner->cost;
+                cost_ss << std::fixed << std::setprecision(2) << winner_it->second.cost;
                 label += " [WINNER cost=" + cost_ss.str() + "]";
             }
             oss << "    E" << eid.value << " [label=\"" << EscapeDotLabel(label)

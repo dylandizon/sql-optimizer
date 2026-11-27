@@ -80,20 +80,22 @@ OptimizeResult Optimizer::Optimize(const LogicalPlanNodePtr& logical_plan) {
                     EnsureLogicalProperties(memo_, gid, catalog_);
                     Group& group = memo_.GetGroupMutable(gid);
 
-                    if (group.best_unconstrained_winner.has_value()) {
-                        if (config_.enable_pruning &&
-                            group.best_unconstrained_winner->cost > t.upper_bound &&
-                            group.is_optimized) {
+                    const PropertySet empty_props = PropertySet::Empty();
+                    auto win_it = group.winners.find(empty_props);
+                    bool is_opt = group.optimized_props.contains(empty_props);
+                    if (win_it != group.winners.end()) {
+                        if (config_.enable_pruning && win_it->second.cost > t.upper_bound && is_opt) {
                             ++telemetry.branches_pruned;
                             return;
                         }
-                        if (group.is_optimized) {
+                        if (is_opt) {
                             return;
                         }
                     }
 
-                    if (config_.enable_pruning && group.failed_bound.has_value() &&
-                        t.upper_bound <= *group.failed_bound) {
+                    auto fail_it = group.failed_bounds.find(empty_props);
+                    if (config_.enable_pruning && fail_it != group.failed_bounds.end() &&
+                        t.upper_bound <= fail_it->second) {
                         ++telemetry.branches_pruned;
                         return;
                     }
@@ -115,13 +117,15 @@ OptimizeResult Optimizer::Optimize(const LogicalPlanNodePtr& logical_plan) {
                 } else if constexpr (std::is_same_v<T, FinalizeGroupOptimizationTask>) {
                     GroupId gid = memo_.ResolveGroupId(t.group_id);
                     Group& group = memo_.GetGroupMutable(gid);
-                    if (group.best_unconstrained_winner.has_value() &&
-                        group.best_unconstrained_winner->cost <= t.upper_bound) {
-                        group.is_optimized = true;
+                    const PropertySet empty_props = PropertySet::Empty();
+                    auto win_it = group.winners.find(empty_props);
+                    if (win_it != group.winners.end() && win_it->second.cost <= t.upper_bound) {
+                        group.optimized_props.insert(empty_props);
                     } else if (config_.enable_pruning) {
-                        if (!group.failed_bound.has_value() ||
-                            t.upper_bound > *group.failed_bound) {
-                            group.failed_bound = t.upper_bound;
+                        auto& fb = group.failed_bounds[empty_props];
+                        if (group.failed_bounds.find(empty_props) == group.failed_bounds.end() ||
+                            t.upper_bound > fb) {
+                            fb = t.upper_bound;
                         }
                     }
                 } else if constexpr (std::is_same_v<T, ExploreGroupTask>) {
@@ -224,11 +228,13 @@ OptimizeResult Optimizer::Optimize(const LogicalPlanNodePtr& logical_plan) {
                     GroupId parent_gid = memo_.ResolveGroupId(expr.group_id);
                     Group& parent_group = memo_.GetGroupMutable(parent_gid);
 
+                    const PropertySet empty_props = PropertySet::Empty();
                     Cost effective_bound = t.upper_bound;
-                    if (config_.enable_pruning &&
-                        parent_group.best_unconstrained_winner.has_value()) {
-                        effective_bound =
-                            std::min(effective_bound, parent_group.best_unconstrained_winner->cost);
+                    if (config_.enable_pruning) {
+                        auto pwin_it = parent_group.winners.find(empty_props);
+                        if (pwin_it != parent_group.winners.end()) {
+                            effective_bound = std::min(effective_bound, pwin_it->second.cost);
+                        }
                     }
 
                     if (!t.initialized) {
@@ -261,22 +267,24 @@ OptimizeResult Optimizer::Optimize(const LogicalPlanNodePtr& logical_plan) {
                                                ? (effective_bound - t.accumulated_cost)
                                                : kInfCost;
 
-                        if (child_group.best_unconstrained_winner.has_value()) {
-                            Cost child_cost = child_group.best_unconstrained_winner->cost;
+                        auto cwin_it = child_group.winners.find(empty_props);
+                        if (cwin_it != child_group.winners.end()) {
+                            Cost child_cost = cwin_it->second.cost;
                             if (config_.enable_pruning && child_cost > child_bound) {
                                 ++telemetry.branches_pruned;
                                 return;
                             }
-                            if (child_group.is_optimized || !config_.enable_pruning ||
-                                child_cost <= child_bound) {
+                            if (child_group.optimized_props.contains(empty_props) ||
+                                !config_.enable_pruning || child_cost <= child_bound) {
                                 t.accumulated_cost += child_cost;
                                 ++t.next_child_idx;
                                 continue;
                             }
                         }
 
-                        if (config_.enable_pruning && child_group.failed_bound.has_value() &&
-                            child_bound <= *child_group.failed_bound) {
+                        auto cfail_it = child_group.failed_bounds.find(empty_props);
+                        if (config_.enable_pruning && cfail_it != child_group.failed_bounds.end() &&
+                            child_bound <= cfail_it->second) {
                             ++telemetry.branches_pruned;
                             return;
                         }
@@ -294,10 +302,10 @@ OptimizeResult Optimizer::Optimize(const LogicalPlanNodePtr& logical_plan) {
                         return;
                     }
 
-                    auto& winner = parent_group.best_unconstrained_winner;
-                    if (!winner.has_value() || total_cost < winner->cost ||
-                        (total_cost == winner->cost && t.expr_id < winner->expr_id)) {
-                        winner = Winner{t.expr_id, total_cost};
+                    auto win_it = parent_group.winners.find(empty_props);
+                    if (win_it == parent_group.winners.end() || total_cost < win_it->second.cost ||
+                        (total_cost == win_it->second.cost && t.expr_id < win_it->second.expr_id)) {
+                        parent_group.winners[empty_props] = Winner{t.expr_id, total_cost};
                     }
                 }
             },
@@ -312,13 +320,14 @@ OptimizeResult Optimizer::Optimize(const LogicalPlanNodePtr& logical_plan) {
 
     GroupId final_root = memo_.ResolveGroupId(root_gid);
     const Group& root_group = memo_.GetGroup(final_root);
-    if (!root_group.best_unconstrained_winner.has_value()) {
+    auto root_win_it = root_group.winners.find(PropertySet::Empty());
+    if (root_win_it == root_group.winners.end()) {
         throw std::runtime_error("Optimizer failed to find a valid physical plan for root group");
     }
 
     return OptimizeResult{
         .best_plan = ExtractBestPlan(final_root),
-        .total_cost = root_group.best_unconstrained_winner->cost,
+        .total_cost = root_win_it->second.cost,
         .root_group = final_root,
         .telemetry = telemetry,
     };
@@ -327,12 +336,13 @@ OptimizeResult Optimizer::Optimize(const LogicalPlanNodePtr& logical_plan) {
 PhysicalPlanNodePtr Optimizer::ExtractBestPlan(GroupId group_id) const {
     GroupId gid = memo_.ResolveGroupId(group_id);
     const Group& group = memo_.GetGroup(gid);
-    if (!group.best_unconstrained_winner.has_value()) {
+    auto win_it = group.winners.find(PropertySet::Empty());
+    if (win_it == group.winners.end()) {
         throw std::runtime_error("No winning physical plan found in group " +
                                  std::to_string(gid.value));
     }
 
-    const Winner& winner = *group.best_unconstrained_winner;
+    const Winner& winner = win_it->second;
     const GroupExpression& expr = memo_.GetExpression(winner.expr_id);
 
     auto node = std::make_shared<PhysicalPlanNode>();

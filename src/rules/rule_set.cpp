@@ -35,11 +35,14 @@ RuleSet RuleSet::CreateDefault() {
     rs.AddRule(std::make_unique<ProjectionPushdownRule>());
 
     rs.AddRule(std::make_unique<LogicalScanToSeqScanRule>());
+    rs.AddRule(std::make_unique<LogicalScanToIndexScanRule>());
     rs.AddRule(std::make_unique<LogicalFilterToFilterRule>());
     rs.AddRule(std::make_unique<LogicalProjectToProjectRule>());
     rs.AddRule(std::make_unique<LogicalJoinToHashJoinRule>());
+    rs.AddRule(std::make_unique<LogicalJoinToSortMergeJoinRule>());
     rs.AddRule(std::make_unique<LogicalJoinToNLJRule>());
     rs.AddRule(std::make_unique<LogicalAggToHashAggRule>());
+    rs.AddRule(std::make_unique<LogicalAggToStreamAggRule>());
     return rs;
 }
 

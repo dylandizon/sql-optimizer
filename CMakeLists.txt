@@ -39,6 +39,7 @@ add_library(libopt
     src/memo/memo.cpp
     src/memo/dot_exporter.cpp
     src/properties/logical_props.cpp
+    src/properties/physical_props.cpp
     src/rules/pattern.cpp
     src/rules/rule_set.cpp
     src/rules/transformation_rules.cpp

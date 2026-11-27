@@ -82,4 +82,45 @@ private:
     Pattern pattern_;
 };
 
+class LogicalScanToIndexScanRule : public Rule {
+public:
+    LogicalScanToIndexScanRule();
+    RuleId Id() const noexcept override { return RuleId::kLogicalScanToIndexScan; }
+    std::string Name() const override { return "LogicalScanToIndexScan"; }
+    bool IsTransformation() const noexcept override { return false; }
+    const Pattern& GetPattern() const override { return pattern_; }
+    bool Check(const BoundNode& binding, const RuleContext& ctx) const override;
+    std::vector<InsertResult> Apply(const BoundNode& binding, RuleContext& ctx) const override;
+
+private:
+    Pattern pattern_;
+};
+
+class LogicalJoinToSortMergeJoinRule : public Rule {
+public:
+    LogicalJoinToSortMergeJoinRule();
+    RuleId Id() const noexcept override { return RuleId::kLogicalJoinToSortMergeJoin; }
+    std::string Name() const override { return "LogicalJoinToSortMergeJoin"; }
+    bool IsTransformation() const noexcept override { return false; }
+    const Pattern& GetPattern() const override { return pattern_; }
+    bool Check(const BoundNode& binding, const RuleContext& ctx) const override;
+    std::vector<InsertResult> Apply(const BoundNode& binding, RuleContext& ctx) const override;
+
+private:
+    Pattern pattern_;
+};
+
+class LogicalAggToStreamAggRule : public Rule {
+public:
+    LogicalAggToStreamAggRule();
+    RuleId Id() const noexcept override { return RuleId::kLogicalAggToStreamAgg; }
+    std::string Name() const override { return "LogicalAggToStreamAgg"; }
+    bool IsTransformation() const noexcept override { return false; }
+    const Pattern& GetPattern() const override { return pattern_; }
+    std::vector<InsertResult> Apply(const BoundNode& binding, RuleContext& ctx) const override;
+
+private:
+    Pattern pattern_;
+};
+
 }  // namespace opt

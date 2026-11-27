@@ -138,7 +138,7 @@ TEST(Memo, DotExportDeterministic) {
 
     InsertResult phys_join =
         memo.InsertExpression(HashJoin{JoinType::kInner, cond}, logical_join_expr.child_groups, root);
-    memo.GetGroupMutable(root).best_unconstrained_winner = Winner{phys_join.expr_id, 123.45};
+    memo.GetGroupMutable(root).winners[PropertySet::Empty()] = Winner{phys_join.expr_id, 123.45};
 
     std::string dot1 = DotExporter::ToDot(memo, &catalog);
     std::string dot2 = DotExporter::ToDot(memo, &catalog);

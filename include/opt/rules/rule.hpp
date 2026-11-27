@@ -26,6 +26,9 @@ enum class RuleId : uint32_t {
     kLogicalJoinToHashJoin = 19,
     kLogicalJoinToNLJ = 20,
     kLogicalAggToHashAgg = 21,
+    kLogicalScanToIndexScan = 22,
+    kLogicalJoinToSortMergeJoin = 23,
+    kLogicalAggToStreamAgg = 24,
 };
 
 struct RuleContext {

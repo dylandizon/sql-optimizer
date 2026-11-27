@@ -1,10 +1,12 @@
 #pragma once
 
+#include <map>
 #include <optional>
 #include <set>
 #include <vector>
 
 #include "opt/common/types.hpp"
+#include "opt/properties/physical_props.hpp"
 
 namespace opt {
 
@@ -21,7 +23,6 @@ struct Winner {
 struct Group {
     GroupId id;
     bool is_explored{false};
-    bool is_optimized{false};
 
     // Deterministic insertion-ordered lists of active (non-deleted) expressions in this group
     std::vector<ExprId> logical_exprs;
@@ -29,9 +30,10 @@ struct Group {
 
     std::optional<LogicalProperties> logical_props;
 
-    // Best physical expression for unconstrained properties (extended to PropertySet map in M5)
-    std::optional<Winner> best_unconstrained_winner;
-    std::optional<Cost> failed_bound;
+    // Property-keyed winner cache, optimization completion flags, and failed upper bounds
+    std::map<PropertySet, Winner> winners;
+    std::set<PropertySet> optimized_props;
+    std::map<PropertySet, Cost> failed_bounds;
 };
 
 }  // namespace opt
