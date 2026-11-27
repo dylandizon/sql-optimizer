@@ -1,4 +1,4 @@
-# Cost-Based SQL Query Optimization Engine (`libopt` + `opt-cli`)
+# SQL Query Optimization Engine (`libopt` + `opt-cli`)
 
 A standalone, cost-based SQL query optimizer written in modern C++20 using a **Volcano / Cascades** architecture (AND/OR-DAG `Memo` + top-down branch-and-bound search).
 
