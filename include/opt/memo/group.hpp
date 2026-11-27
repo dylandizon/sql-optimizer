@@ -21,6 +21,7 @@ struct Winner {
 struct Group {
     GroupId id;
     bool is_explored{false};
+    bool is_optimized{false};
 
     // Deterministic insertion-ordered lists of active (non-deleted) expressions in this group
     std::vector<ExprId> logical_exprs;
@@ -28,8 +29,9 @@ struct Group {
 
     std::optional<LogicalProperties> logical_props;
 
-    // Best physical expression for unconstrained properties (extended to PropertySet map in M4)
+    // Best physical expression for unconstrained properties (extended to PropertySet map in M5)
     std::optional<Winner> best_unconstrained_winner;
+    std::optional<Cost> failed_bound;
 };
 
 }  // namespace opt

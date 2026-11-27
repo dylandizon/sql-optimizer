@@ -45,6 +45,7 @@ add_library(libopt
     src/rules/implementation_rules.cpp
     src/cost/cardinality.cpp
     src/cost/cost_model.cpp
+    src/optimizer/optimizer.cpp
 )
 
 target_include_directories(libopt

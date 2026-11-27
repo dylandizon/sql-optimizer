@@ -3,6 +3,7 @@ add_executable(opt_tests
     test_memo.cpp
     test_rules.cpp
     test_cost_cardinality.cpp
+    test_cascades_pruning.cpp
 )
 
 target_link_libraries(opt_tests
