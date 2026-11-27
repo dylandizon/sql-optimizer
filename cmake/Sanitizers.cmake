@@ -1,0 +1,12 @@
+option(OPT_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+
+function(opt_enable_sanitizers target_name)
+    if(OPT_ENABLE_SANITIZERS)
+        if(MSVC)
+            target_compile_options(${target_name} PUBLIC /fsanitize=address)
+        else()
+            target_compile_options(${target_name} PUBLIC -fsanitize=address,undefined -fno-omit-frame-pointer)
+            target_link_options(${target_name} PUBLIC -fsanitize=address,undefined)
+        endif()
+    endif()
+endfunction()
