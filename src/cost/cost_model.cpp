@@ -11,7 +11,7 @@ namespace opt {
 namespace {
 
 constexpr double kSeqIoCostPerRow = 1.0;
-constexpr double kRandomIoCostPerRow = 1.5;
+constexpr double kRandomIoCostPerRow = 1.05;
 constexpr double kIndexLookupOverhead = 5.0;
 constexpr double kCpuTupleCost = 0.01;
 constexpr double kCpuFilterCost = 0.02;
