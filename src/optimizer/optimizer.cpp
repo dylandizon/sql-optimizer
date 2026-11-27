@@ -137,20 +137,27 @@ std::optional<std::vector<PropertySet>> DeriveChildRequirements(const PhysicalOp
 }  // namespace
 
 Optimizer::Optimizer(const Catalog& catalog, OptimizerConfig config)
-    : catalog_(catalog), config_(config), rule_set_(RuleSet::CreateDefault()) {}
+    : catalog_(catalog), config_(config), rule_set_(RuleSet::CreateDefault()) {
+    memo_.emplace(context_.Resource());
+}
 
 OptimizeResult Optimizer::Optimize(const LogicalPlanNodePtr& logical_plan,
                                    const PropertySet& required_props) {
     auto start_time = std::chrono::steady_clock::now();
 
-    memo_ = Memo{};
-    GroupId root_gid = memo_.IngestPlan(logical_plan);
-    EnsureLogicalProperties(memo_, root_gid, catalog_);
+    // Destroy old Memo before releasing the arena to avoid dangling references
+    memo_.reset();
+    context_.Reset();
+    memo_.emplace(context_.Resource());
+    Memo& memo = *memo_;
+
+    GroupId root_gid = memo.IngestPlan(logical_plan);
+    EnsureLogicalProperties(memo, root_gid, catalog_);
 
     OptimizerTelemetry telemetry{};
-    RuleContext rule_ctx{memo_, catalog_, config_.enable_bushy};
+    RuleContext rule_ctx{memo, catalog_, config_.enable_bushy};
 
-    std::vector<Task> stack;
+    std::pmr::vector<Task> stack{context_.Resource()};
     stack.push_back(OptimizeGroupTask{root_gid, required_props, kInfCost});
 
     while (!stack.empty()) {
@@ -163,11 +170,11 @@ OptimizeResult Optimizer::Optimize(const LogicalPlanNodePtr& logical_plan,
                 using T = std::decay_t<decltype(t)>;
 
                 if constexpr (std::is_same_v<T, OptimizeGroupTask>) {
-                    GroupId gid = memo_.ResolveGroupId(t.group_id);
-                    EnsureLogicalProperties(memo_, gid, catalog_);
+                    GroupId gid = memo_->ResolveGroupId(t.group_id);
+                    EnsureLogicalProperties(*memo_, gid, catalog_);
 
                     {
-                        const Group& group = memo_.GetGroup(gid);
+                        const Group& group = memo_->GetGroup(gid);
                         auto win_it = group.winners.find(t.required_props);
                         bool is_opt = group.optimized_props.contains(t.required_props);
                         if (win_it != group.winners.end()) {
@@ -197,31 +204,31 @@ OptimizeResult Optimizer::Optimize(const LogicalPlanNodePtr& logical_plan,
                     // Push it before logical/physical snaps so native property-delivering plans
                     // are explored and costed first on the LIFO stack.
                     if (!t.required_props.IsEmpty()) {
-                        InsertResult sort_res = memo_.InsertExpression(
+                        InsertResult sort_res = memo_->InsertExpression(
                             Sort{SortKeysFromPropertySet(t.required_props)}, {gid}, gid);
                         stack.push_back(
                             OptimizeExprTask{sort_res.expr_id, t.required_props, t.upper_bound});
                     }
 
-                    const Group& group = memo_.GetGroup(gid);
+                    const Group& group = memo_->GetGroup(gid);
 
                     // Snapshot logical expressions in reverse order so index 0 runs first
-                    std::vector<ExprId> logical_snap = group.logical_exprs;
+                    std::pmr::vector<ExprId> logical_snap = group.logical_exprs;
                     for (auto it = logical_snap.rbegin(); it != logical_snap.rend(); ++it) {
                         stack.push_back(OptimizeExprTask{*it, t.required_props, t.upper_bound});
                     }
 
                     // Snapshot existing physical expressions in reverse order (skipping Sort,
                     // which was already pushed above if required_props is non-empty).
-                    std::vector<ExprId> physical_snap = group.physical_exprs;
+                    std::pmr::vector<ExprId> physical_snap = group.physical_exprs;
                     for (auto it = physical_snap.rbegin(); it != physical_snap.rend(); ++it) {
-                        if (!std::holds_alternative<Sort>(memo_.GetExpression(*it).op)) {
+                        if (!std::holds_alternative<Sort>(memo_->GetExpression(*it).op)) {
                             stack.push_back(OptimizeExprTask{*it, t.required_props, t.upper_bound});
                         }
                     }
                 } else if constexpr (std::is_same_v<T, FinalizeGroupOptimizationTask>) {
-                    GroupId gid = memo_.ResolveGroupId(t.group_id);
-                    Group& group = memo_.GetGroupMutable(gid);
+                    GroupId gid = memo_->ResolveGroupId(t.group_id);
+                    Group& group = memo_->GetGroupMutable(gid);
                     auto win_it = group.winners.find(t.required_props);
                     if (win_it != group.winners.end() && win_it->second.cost <= t.upper_bound) {
                         group.optimized_props.insert(t.required_props);
@@ -233,20 +240,20 @@ OptimizeResult Optimizer::Optimize(const LogicalPlanNodePtr& logical_plan,
                         }
                     }
                 } else if constexpr (std::is_same_v<T, ExploreGroupTask>) {
-                    GroupId gid = memo_.ResolveGroupId(t.group_id);
-                    EnsureLogicalProperties(memo_, gid, catalog_);
-                    Group& group = memo_.GetGroupMutable(gid);
+                    GroupId gid = memo_->ResolveGroupId(t.group_id);
+                    EnsureLogicalProperties(*memo_, gid, catalog_);
+                    Group& group = memo_->GetGroupMutable(gid);
                     if (group.is_explored) {
                         return;
                     }
                     group.is_explored = true;
 
-                    std::vector<ExprId> logical_snap = group.logical_exprs;
+                    std::pmr::vector<ExprId> logical_snap = group.logical_exprs;
                     for (auto it = logical_snap.rbegin(); it != logical_snap.rend(); ++it) {
                         stack.push_back(ExploreExprTask{*it});
                     }
                 } else if constexpr (std::is_same_v<T, OptimizeExprTask>) {
-                    const GroupExpression& expr = memo_.GetExpression(t.expr_id);
+                    const GroupExpression& expr = memo_->GetExpression(t.expr_id);
                     if (expr.is_deleted) return;
 
                     if (expr.IsPhysical()) {
@@ -277,7 +284,7 @@ OptimizeResult Optimizer::Optimize(const LogicalPlanNodePtr& logical_plan,
                         }
                     }
                 } else if constexpr (std::is_same_v<T, ExploreExprTask>) {
-                    const GroupExpression& expr = memo_.GetExpression(t.expr_id);
+                    const GroupExpression& expr = memo_->GetExpression(t.expr_id);
                     if (expr.is_deleted || !expr.IsLogical()) return;
 
                     const auto& trans_rules = rule_set_.GetTransformationRules();
@@ -289,14 +296,14 @@ OptimizeResult Optimizer::Optimize(const LogicalPlanNodePtr& logical_plan,
                         }
                     }
                 } else if constexpr (std::is_same_v<T, ApplyRuleTask>) {
-                    GroupExpression& expr = memo_.GetExpressionMutable(t.expr_id);
+                    GroupExpression& expr = memo_->GetExpressionMutable(t.expr_id);
                     if (expr.is_deleted) return;
 
                     uint32_t rid = static_cast<uint32_t>(t.rule->Id());
                     if (expr.HasRuleFired(rid)) return;
 
                     std::vector<GroupId> unexplored_children;
-                    CollectNonAnyChildGroups(memo_, t.expr_id, t.rule->GetPattern(),
+                    CollectNonAnyChildGroups(*memo_, t.expr_id, t.rule->GetPattern(),
                                              unexplored_children);
                     if (!unexplored_children.empty()) {
                         stack.push_back(t);
@@ -307,10 +314,10 @@ OptimizeResult Optimizer::Optimize(const LogicalPlanNodePtr& logical_plan,
                         return;
                     }
 
-                    auto bindings = PatternBinder::Bind(memo_, t.expr_id, t.rule->GetPattern());
-                    memo_.GetExpressionMutable(t.expr_id).MarkRuleFired(rid);
+                    auto bindings = PatternBinder::Bind(*memo_, t.expr_id, t.rule->GetPattern());
+                    memo_->GetExpressionMutable(t.expr_id).MarkRuleFired(rid);
 
-                    GroupId root_expr_group = memo_.ResolveGroupId(expr.group_id);
+                    GroupId root_expr_group = memo_->ResolveGroupId(expr.group_id);
                     for (const auto& binding : bindings) {
                         if (!t.rule->Check(binding, rule_ctx)) {
                             continue;
@@ -318,8 +325,8 @@ OptimizeResult Optimizer::Optimize(const LogicalPlanNodePtr& logical_plan,
                         ++telemetry.rules_fired;
                         std::vector<InsertResult> results = t.rule->Apply(binding, rule_ctx);
                         for (const auto& res : results) {
-                            EnsureLogicalProperties(memo_, res.group_id, catalog_);
-                            if (memo_.ResolveGroupId(res.group_id) == root_expr_group) {
+                            EnsureLogicalProperties(*memo_, res.group_id, catalog_);
+                            if (memo_->ResolveGroupId(res.group_id) == root_expr_group) {
                                 if (!t.for_exploration) {
                                     stack.push_back(OptimizeExprTask{res.expr_id, t.required_props,
                                                                      t.upper_bound});
@@ -330,11 +337,11 @@ OptimizeResult Optimizer::Optimize(const LogicalPlanNodePtr& logical_plan,
                         }
                     }
                 } else if constexpr (std::is_same_v<T, OptimizeInputsTask>) {
-                    const GroupExpression& expr = memo_.GetExpression(t.expr_id);
+                    const GroupExpression& expr = memo_->GetExpression(t.expr_id);
                     if (expr.is_deleted || !expr.IsPhysical()) return;
 
-                    GroupId parent_gid = memo_.ResolveGroupId(expr.group_id);
-                    Group& parent_group = memo_.GetGroupMutable(parent_gid);
+                    GroupId parent_gid = memo_->ResolveGroupId(expr.group_id);
+                    Group& parent_group = memo_->GetGroupMutable(parent_gid);
 
                     if (!t.initialized) {
                         PhysicalOp phys_op = ToPhysicalOp(expr.op);
@@ -348,12 +355,12 @@ OptimizeResult Optimizer::Optimize(const LogicalPlanNodePtr& logical_plan,
                         t.child_required_props = std::move(*child_reqs);
 
                         Cardinality output_rows =
-                            EnsureLogicalProperties(memo_, parent_gid, catalog_).estimated_rows;
+                            EnsureLogicalProperties(*memo_, parent_gid, catalog_).estimated_rows;
                         std::vector<Cardinality> child_rows;
                         child_rows.reserve(expr.child_groups.size());
                         for (GroupId cgid : expr.child_groups) {
                             child_rows.push_back(
-                                EnsureLogicalProperties(memo_, cgid, catalog_).estimated_rows);
+                                EnsureLogicalProperties(*memo_, cgid, catalog_).estimated_rows);
                         }
                         t.local_cost =
                             CostModel::EstimateLocalCost(phys_op, output_rows, child_rows, catalog_);
@@ -376,9 +383,9 @@ OptimizeResult Optimizer::Optimize(const LogicalPlanNodePtr& logical_plan,
 
                     while (t.next_child_idx < expr.child_groups.size()) {
                         GroupId child_gid =
-                            memo_.ResolveGroupId(expr.child_groups[t.next_child_idx]);
+                            memo_->ResolveGroupId(expr.child_groups[t.next_child_idx]);
                         const PropertySet& child_req = t.child_required_props[t.next_child_idx];
-                        const Group& child_group = memo_.GetGroup(child_gid);
+                        const Group& child_group = memo_->GetGroup(child_gid);
 
                         Cost child_bound = config_.enable_pruning
                                                ? (effective_bound - t.accumulated_cost)
@@ -430,13 +437,13 @@ OptimizeResult Optimizer::Optimize(const LogicalPlanNodePtr& logical_plan,
     }
 
     auto end_time = std::chrono::steady_clock::now();
-    telemetry.groups_created = memo_.TotalGroupsCreated();
-    telemetry.expressions_created = memo_.TotalExpressionsCreated();
+    telemetry.groups_created = memo_->TotalGroupsCreated();
+    telemetry.expressions_created = memo_->TotalExpressionsCreated();
     telemetry.elapsed_ms =
         std::chrono::duration<double, std::milli>(end_time - start_time).count();
 
-    GroupId final_root = memo_.ResolveGroupId(root_gid);
-    const Group& root_group = memo_.GetGroup(final_root);
+    GroupId final_root = memo_->ResolveGroupId(root_gid);
+    const Group& root_group = memo_->GetGroup(final_root);
     auto root_win_it = root_group.winners.find(required_props);
     if (root_win_it == root_group.winners.end()) {
         throw std::runtime_error("Optimizer failed to find a valid physical plan for root group");
@@ -452,8 +459,8 @@ OptimizeResult Optimizer::Optimize(const LogicalPlanNodePtr& logical_plan,
 
 PhysicalPlanNodePtr Optimizer::ExtractBestPlan(GroupId group_id,
                                                const PropertySet& required_props) const {
-    GroupId gid = memo_.ResolveGroupId(group_id);
-    const Group& group = memo_.GetGroup(gid);
+    GroupId gid = memo_->ResolveGroupId(group_id);
+    const Group& group = memo_->GetGroup(gid);
     auto win_it = group.winners.find(required_props);
     if (win_it == group.winners.end()) {
         throw std::runtime_error("No winning physical plan found in group " +
@@ -462,7 +469,7 @@ PhysicalPlanNodePtr Optimizer::ExtractBestPlan(GroupId group_id,
     }
 
     const Winner& winner = win_it->second;
-    const GroupExpression& expr = memo_.GetExpression(winner.expr_id);
+    const GroupExpression& expr = memo_->GetExpression(winner.expr_id);
     PhysicalOp phys_op = ToPhysicalOp(expr.op);
 
     auto child_reqs = DeriveChildRequirements(phys_op, required_props, catalog_);

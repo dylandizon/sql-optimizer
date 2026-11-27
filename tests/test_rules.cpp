@@ -77,7 +77,8 @@ void ApplyRulesToFixedPoint(Memo& memo, const Catalog& catalog, const std::vecto
         std::vector<GroupId> groups = memo.GetCanonicalGroupIds();
         for (GroupId gid : groups) {
             // Snapshot logical_exprs because applying rules appends to groups
-            std::vector<ExprId> exprs = memo.GetGroup(gid).logical_exprs;
+            std::vector<ExprId> exprs(memo.GetGroup(gid).logical_exprs.begin(),
+                                      memo.GetGroup(gid).logical_exprs.end());
             for (ExprId eid : exprs) {
                 if (memo.GetExpression(eid).is_deleted) continue;
                 for (const Rule* rule : rules) {

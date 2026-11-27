@@ -1,5 +1,6 @@
 #pragma once
 
+#include <memory_resource>
 #include <optional>
 #include <unordered_map>
 #include <utility>
@@ -20,7 +21,17 @@ struct InsertResult {
 
 class Memo {
 public:
-    Memo() = default;
+    explicit Memo(std::pmr::memory_resource* mr = std::pmr::get_default_resource())
+        : mr_(mr),
+          groups_(mr),
+          expressions_(mr),
+          uf_parent_(mr),
+          expr_table_(mr) {}
+
+    Memo(const Memo&) = delete;
+    Memo& operator=(const Memo&) = delete;
+    Memo(Memo&&) = default;
+    Memo& operator=(Memo&&) = delete;
 
     // Creates a new empty Group and returns its GroupId.
     GroupId CreateGroup();
@@ -61,16 +72,17 @@ public:
     size_t ActiveExpressionCount() const noexcept;
 
 private:
-    void RemoveExprFromGroupList(std::vector<ExprId>& list, ExprId target);
+    void RemoveExprFromGroupList(std::pmr::vector<ExprId>& list, ExprId target);
 
-    std::vector<Group> groups_;
-    std::vector<GroupExpression> expressions_;
+    std::pmr::memory_resource* mr_;
+    std::pmr::vector<Group> groups_;
+    std::pmr::vector<GroupExpression> expressions_;
 
     // Union-Find parent table indexed by GroupId::value. Mutable for path compression in const queries.
-    mutable std::vector<GroupId> uf_parent_;
+    mutable std::pmr::vector<GroupId> uf_parent_;
 
     // Hash-consing table mapping canonical GroupExprKey -> ExprId
-    std::unordered_map<GroupExprKey, ExprId, GroupExprKeyHash> expr_table_;
+    std::pmr::unordered_map<GroupExprKey, ExprId, GroupExprKeyHash> expr_table_;
 };
 
 }  // namespace opt

@@ -1,8 +1,10 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 
 #include "opt/catalog/catalog.hpp"
+#include "opt/common/arena.hpp"
 #include "opt/ir/plan_node.hpp"
 #include "opt/memo/memo.hpp"
 #include "opt/optimizer/telemetry.hpp"
@@ -33,7 +35,7 @@ public:
                             const PropertySet& required_props = PropertySet::Empty());
 
     // Exposes the Memo from the most recent Optimize() call for diagnostics / DOT export.
-    const Memo& GetMemo() const noexcept { return memo_; }
+    const Memo& GetMemo() const noexcept { return *memo_; }
 
     // Extracts the winning PhysicalPlanNodePtr tree from the Memo rooted at `group_id`
     // for the given required PropertySet.
@@ -44,7 +46,8 @@ private:
     const Catalog& catalog_;
     OptimizerConfig config_;
     RuleSet rule_set_;
-    Memo memo_;
+    OptimizationContext context_;
+    std::optional<Memo> memo_;
 };
 
 }  // namespace opt

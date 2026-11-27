@@ -36,9 +36,7 @@ Operator NormalizeOperatorPredicates(Operator op) {
 
 GroupId Memo::CreateGroup() {
     GroupId id{static_cast<uint32_t>(groups_.size())};
-    Group g{};
-    g.id = id;
-    groups_.push_back(std::move(g));
+    groups_.emplace_back(id, mr_);
     uf_parent_.push_back(id);
     return id;
 }
@@ -142,7 +140,7 @@ GroupId Memo::IngestPlan(const LogicalPlanNodePtr& root_plan) {
     return res.group_id;
 }
 
-void Memo::RemoveExprFromGroupList(std::vector<ExprId>& list, ExprId target) {
+void Memo::RemoveExprFromGroupList(std::pmr::vector<ExprId>& list, ExprId target) {
     list.erase(std::remove(list.begin(), list.end(), target), list.end());
 }
 

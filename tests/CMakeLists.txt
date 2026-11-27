@@ -5,6 +5,7 @@ add_executable(opt_tests
     test_cost_cardinality.cpp
     test_cascades_pruning.cpp
     test_physical_properties.cpp
+    test_arena.cpp
 )
 
 target_link_libraries(opt_tests

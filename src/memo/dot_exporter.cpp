@@ -86,7 +86,7 @@ std::string DotExporter::ToDot(const Memo& memo, const Catalog* catalog) {
     // 2. Render directed edges from each active GroupExpression to its child Group clusters
     for (GroupId gid : canonical_groups) {
         const Group& group = memo.GetGroup(gid);
-        auto emit_edges = [&](const std::vector<ExprId>& expr_ids) {
+        auto emit_edges = [&](const std::pmr::vector<ExprId>& expr_ids) {
             for (ExprId eid : expr_ids) {
                 const GroupExpression& expr = memo.GetExpression(eid);
                 if (expr.is_deleted) continue;
