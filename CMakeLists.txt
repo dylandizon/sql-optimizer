@@ -43,6 +43,8 @@ add_library(libopt
     src/rules/rule_set.cpp
     src/rules/transformation_rules.cpp
     src/rules/implementation_rules.cpp
+    src/cost/cardinality.cpp
+    src/cost/cost_model.cpp
 )
 
 target_include_directories(libopt
