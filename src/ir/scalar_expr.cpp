@@ -1,5 +1,6 @@
 #include "opt/ir/scalar_expr.hpp"
 
+#include <algorithm>
 #include <sstream>
 #include <tuple>
 
@@ -164,13 +165,40 @@ ScalarExprPtr ScalarExpr::Normalize() const {
                 return std::make_shared<const ScalarExpr>(
                     ComparisonExpr{op, std::move(l), std::move(r)});
             } else if constexpr (std::is_same_v<T, LogicalBoolExpr>) {
-                auto l = n.left->Normalize();
-                auto r = n.right->Normalize();
-                if (IsCanonicallyLess(*r, *l)) {
-                    std::swap(l, r);
+                // Flatten nested associative AND/OR terms, normalize, sort canonically, and deduplicate
+                std::vector<ScalarExprPtr> terms;
+                auto collect_terms = [&](auto& self, const ScalarExprPtr& e) -> void {
+                    if (!e) return;
+                    if (const auto* b = std::get_if<LogicalBoolExpr>(&e->node);
+                        b && b->op == n.op) {
+                        self(self, b->left);
+                        self(self, b->right);
+                    } else {
+                        terms.push_back(e->Normalize());
+                    }
+                };
+                collect_terms(collect_terms, n.left);
+                collect_terms(collect_terms, n.right);
+
+                std::sort(terms.begin(), terms.end(),
+                          [](const ScalarExprPtr& a, const ScalarExprPtr& b) {
+                              return IsCanonicallyLess(*a, *b);
+                          });
+                terms.erase(std::unique(terms.begin(), terms.end(),
+                                        [](const ScalarExprPtr& a, const ScalarExprPtr& b) {
+                                            return ScalarExprEqual(a, b);
+                                        }),
+                            terms.end());
+
+                if (terms.size() == 1) {
+                    return terms[0];
                 }
-                return std::make_shared<const ScalarExpr>(
-                    LogicalBoolExpr{n.op, std::move(l), std::move(r)});
+                ScalarExprPtr acc = terms.back();
+                for (size_t i = terms.size() - 1; i > 0; --i) {
+                    acc = std::make_shared<const ScalarExpr>(
+                        LogicalBoolExpr{n.op, terms[i - 1], std::move(acc)});
+                }
+                return acc;
             } else if constexpr (std::is_same_v<T, BinaryArithExpr>) {
                 auto l = n.left->Normalize();
                 auto r = n.right->Normalize();

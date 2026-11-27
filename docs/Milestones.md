@@ -103,9 +103,20 @@ sql-optimizer/
 
 ---
 
-## 3. Detailed Milestone Breakdown (M1 – M5)
+## 3. Detailed Milestone Breakdown (M1 – M8)
 
-### Milestone 1: Core IR, JSON Catalog Loader, Memo & DOT Exporter
+- **Milestone 1:** Core IR, JSON Catalog Loader, Memo & DOT Exporter *(Completed)*
+- **Milestone 2:** Rule Engine, Pattern Binder & Transformation/Implementation Rules *(Completed)*
+- **Milestone 3:** Cardinality, Selectivity & Physical Cost Model
+- **Milestone 4:** Cascades Task Stack, Branch-and-Bound Pruning & Plan Extraction
+- **Milestone 5:** Physical Properties (`SortOrder`) & Property-Aware Implementation Rules
+- **Milestone 6:** `Sort` Enforcer Injection & End-to-End Physical Property Optimization
+- **Milestone 7:** `std::pmr` Arena Optimization & ASan/UBSan Verification
+- **Milestone 8:** `opt-cli` Driver & 6-Table Bushy Join Benchmarks (`<50ms` Target)
+
+---
+
+### Milestone 1: Core IR, JSON Catalog Loader, Memo & DOT Exporter *(Completed)*
 **Objective:** Establish the foundational type system, closed-variant operator IR, catalog metadata loader, and the AND/OR-DAG Memo with hash-consing and Union-Find group merging (PRD FR-1, FR-2, FR-7.2).
 
 #### Concrete Deliverables & Files
@@ -133,7 +144,7 @@ sql-optimizer/
 
 ---
 
-### Milestone 2: Rule Engine, Pattern Binder & Transformation/Implementation Rules
+### Milestone 2: Rule Engine, Pattern Binder & Transformation/Implementation Rules *(Completed)*
 **Objective:** Decouple pattern matching and algebraic rewrites from search mechanics (PRD FR-3).
 
 #### Concrete Deliverables & Files
@@ -163,73 +174,118 @@ sql-optimizer/
 
 ---
 
-### Milestone 3: Cascades Task Stack, Branch-and-Bound Pruning, Cardinality & Cost Model
-**Objective:** Replace exhaustive expansion with top-down demand-driven Cascades tasks, logical property derivation, and cost-based branch-and-bound pruning (PRD FR-4, FR-5, FR-7.1).
+### Milestone 3: Cardinality, Selectivity & Physical Cost Model
+**Objective:** Implement statistics-driven cardinality/selectivity estimation and a deterministic scalar cost model for all physical operators (PRD FR-5).
 
 #### Concrete Deliverables & Files
-- `include/opt/properties/logical_props.hpp`, `src/properties/logical_props.cpp`: `LogicalProperties` (output `ColumnId` set, estimated cardinality) derived once per `Group`.
+- `include/opt/properties/logical_props.hpp`, `src/properties/logical_props.cpp`: Update `EnsureLogicalProperties` to compute `estimated_rows` using `CardinalityEstimator`.
 - `include/opt/cost/cardinality.hpp`, `src/cost/cardinality.cpp`:
-  - Selectivity estimation for `=`, `<`, `<=`, `>`, `>=`, `AND`, `OR`, `IS NULL` using `ColumnStats` (`ndv`, `min`, `max`, `null_frac`).
-  - Join cardinality estimation: $\frac{|R| \cdot |S|}{\max(NDV(R.a), NDV(S.b))}$ with containment assumptions.
-- `include/opt/cost/cost_model.hpp`, `src/cost/cost_model.cpp`: Deterministic scalar cost (weighted I/O + CPU) for every `PhysicalOp`.
+  - Selectivity estimation for `=`, `<`, `<=`, `>`, `>=`, `AND`, `OR`, `IS NULL` using `ColumnStats` (`ndv`, `min_value`, `max_value`, `null_fraction`).
+  - Join cardinality estimation: $\frac{|R| \cdot |S|}{\max(NDV(R.a), NDV(S.b))}$ with containment assumptions and `[0.0, 1.0]` / `>= 1.0` clamping.
+- `include/opt/cost/cost_model.hpp`, `src/cost/cost_model.cpp`: Deterministic scalar cost (weighted CPU + I/O) for every `PhysicalOp` (`SeqScan`, `IndexScan`, `Filter`, `Project`, `HashJoin`, `SortMergeJoin`, `NestedLoopJoin`, `HashAggregate`, `StreamAggregate`, `Sort`).
+
+#### Key Invariants & Edge Cases
+- **Clamping & Zero-Division Safety:** Selectivity must always be clamped to `[0.0, 1.0]`, NDV guarded with `std::max<uint64_t>(1, ndv)`, and estimated row counts clamped to `>= 1.0` so downstream join/cost formulas never underflow or divide by zero.
+- **Per-Group Caching:** `estimated_rows` is derived once per `Group` from its canonical logical expression and reused across all physical expressions in that group.
+
+#### Unit Tests Defining "Done" (`tests/test_cost_cardinality.cpp`)
+1. `Cardinality.SelectivityAndJoinBounds`: Equality, range, `AND`/`OR`, and `IS NULL` filters compute expected row counts and clamp selectivity to `[0.0, 1.0]` and rows to `>= 1.0`.
+2. `Cardinality.JoinEstimation`: Equi-join cardinality reflects $\frac{|R| \cdot |S|}{\max(NDV(R.a), NDV(S.b))}$; cross-joins compute $|R| \cdot |S|$.
+3. `CostModel.PhysicalOperatorRanking`: `HashJoin` beats `NestedLoopJoin` on large inputs; `IndexScan` with a selective predicate beats `SeqScan`.
+
+---
+
+### Milestone 4: Cascades Task Stack, Branch-and-Bound Pruning & Plan Extraction
+**Objective:** Replace exhaustive expansion with top-down demand-driven Cascades tasks, branch-and-bound pruning, and winning physical plan extraction (PRD FR-4, FR-7.1).
+
+#### Concrete Deliverables & Files
 - `include/opt/optimizer/task.hpp`, `optimizer.hpp`, `telemetry.hpp`, `src/optimizer/optimizer.cpp`:
   - Explicit LIFO `std::vector<Task>` stack supporting `OptimizeGroup`, `ExploreGroup`, `OptimizeExpr`, `ExploreExpr`, `ApplyRule`, `OptimizeInputs`.
   - `OptimizeInputs` stateful continuation tracking `next_child_idx`, `accumulated_cost`, and `upper_bound`.
-  - Per-group winner memoization and `failed_bounds` tracking (`Map<PropertySet, Cost>`).
+  - Per-group winner memoization and `failed_bounds` tracking.
+  - `ExtractBestPlan(GroupId root)` reconstructing a `PhysicalPlanNodePtr` tree.
 
 #### Key Invariants & Edge Cases
-- **Snapshot Iteration Over Growing Expression Lists:** When `OptimizeGroup` or `ExploreGroup` iterates over a group's expressions, pushed `ApplyRule` tasks will append new expressions to that same group. Snapshot the expression count or copy `ExprId`s by index rather than holding iterators across task executions.
-- **`failed_bounds` Soundness:** If `OptimizeGroup(G, props, bound B)` fails to find any plan $\le B$, record `failed_bounds[props] = max(failed_bounds[props], B)`. If a subsequent request asks for `(G, props, bound B')` with $B' \le \text{failed\_bounds}[props]$, immediately prune without re-optimizing.
-- **Deterministic Tie-Breaking:** Winner updates use strict tuple comparison: `(new_cost < best_cost) || (new_cost == best_cost && new_expr_id < best_expr_id)` (PRD NFR-4).
+- **Snapshot Iteration Over Growing Expression Lists:** When `OptimizeGroup` or `ExploreGroup` iterates over a group's expressions, pushed `ApplyRule` tasks append new expressions to that same group. Snapshot `ExprId`s by index rather than holding iterators across task executions.
+- **`failed_bounds` Soundness:** If `OptimizeGroup(G, bound B)` fails to find any plan $\le B$, record `failed_bounds[G] = max(failed_bounds[G], B)`. Subsequent requests with $B' \le \text{failed\_bounds}[G]$ prune immediately.
+- **Deterministic Tie-Breaking:** Winner updates use `(new_cost < best_cost) || (new_cost == best_cost && new_expr_id < best_expr_id)` (PRD NFR-4).
 
-#### Unit & Property Tests Defining "Done" (`tests/test_cost_cardinality.cpp`, `tests/test_cascades_pruning.cpp`)
-1. `Cardinality.SelectivityAndJoinBounds`: Equality, range, and conjunctive filters compute expected row counts and clamp selectivity to $[0.0, 1.0]$ and rows to $\ge 1.0$.
-2. `Cascades.OptimalityMatchesExhaustive`: On a suite of 3-, 4-, and 5-table join queries with skewed table sizes ($10^2$ to $10^7$ rows), the plan chosen with branch-and-bound enabled has the exact same cost and `ExprId` tree as with branch-and-bound disabled (`upper_bound = +inf`).
-3. `Cascades.PruningTelemetryReduction`: Telemetry verifies that `branches_pruned > 0` and total `OptimizeInputs` evaluations are significantly lower with pruning enabled vs. disabled on a 5-table join.
-4. `Cascades.BitForBitDeterminism`: Running the optimizer 50 times on the same 5-table query produces identical winner trees, costs, and telemetry counters every run.
+#### Unit & Property Tests Defining "Done" (`tests/test_cascades_pruning.cpp`)
+1. `Cascades.OptimalityMatchesExhaustive`: On 3-, 4-, and 5-table join queries with skewed table sizes ($10^2$ to $10^7$ rows), the plan chosen with branch-and-bound enabled has the exact same cost and `ExprId` tree as with `upper_bound = +inf`.
+2. `Cascades.PruningTelemetryReduction`: Telemetry verifies `branches_pruned > 0` and fewer `OptimizeInputs` evaluations with pruning enabled vs. disabled on a 5-table join.
+3. `Cascades.BitForBitDeterminism`: Running the optimizer 50 times on the same 5-table query produces identical winner trees, costs, and telemetry counters every run.
 
 ---
 
-### Milestone 4: Physical Properties (`SortOrder`), `IndexScan`, `SortMergeJoin` & Enforcers
-**Objective:** Extend the search engine with required and delivered physical properties and automatic `Sort` enforcer injection (PRD FR-6).
+### Milestone 5: Physical Properties (`SortOrder`) & Property-Aware Implementation Rules
+**Objective:** Model required and delivered `SortOrder` physical properties and add property-aware physical implementation rules (PRD FR-6.1, FR-6.2).
 
 #### Concrete Deliverables & Files
 - `include/opt/properties/physical_props.hpp`, `src/properties/physical_props.cpp`:
-  - `SortDirection` (`ASC`, `DESC`), `SortSpec` (`ColumnId`, `SortDirection`), and `PropertySet` (ordered vector of `SortSpec`).
+  - `SortDirection` (`ASC`, `DESC`), `SortSpec` (`ColumnId`, `SortDirection`), and `PropertySet` (ordered vector of `SortSpec`, comparable for `std::map` keying).
   - Prefix satisfaction logic: `(a ASC, b ASC)` satisfies required `(a ASC)` and `()`.
-- `src/rules/implementation_rules.cpp` updates:
-  - `LogicalScanToIndexScanRule`: Generates an `IndexScan` for each applicable B-Tree index in `Catalog`, pushing down matching sargable predicates and delivering the index's key sort order.
-  - `LogicalJoinToSortMergeJoinRule`: Generates `SortMergeJoin` on equi-join keys; requires both children sorted on their respective equi-join key columns and delivers the sort order of the left/outer key.
-  - `LogicalAggToStreamAggRule`: Requires child sorted on `group_by` keys.
-- `src/optimizer/optimizer.cpp` updates:
-  - Property requirement propagation and satisfaction checking in `OptimizeInputs`.
-  - Automatic `Sort` enforcer injection in `OptimizeGroup` whenever `required_props` is non-empty, competing directly against native property-delivering plans (like `IndexScan` or `SortMergeJoin`).
+- `include/opt/memo/group.hpp`: Upgrade `Group` winner cache and `failed_bounds` to be keyed by `PropertySet` (`std::map<PropertySet, Winner>` and `std::map<PropertySet, Cost>`).
+- `include/opt/rules/implementation_rules.hpp`, `src/rules/implementation_rules.cpp`, `src/rules/rule_set.cpp`:
+  - `LogicalScanToIndexScanRule`: Emits `IndexScan` for each applicable B-Tree index in `Catalog`, pushing down matching sargable predicates.
+  - `LogicalJoinToSortMergeJoinRule`: Emits `SortMergeJoin` on equi-join keys.
+  - `LogicalAggToStreamAggRule`: Emits `StreamAggregate` requiring input sorted on `group_by` keys.
 
 #### Key Invariants & Edge Cases
-- **Preventing Infinite Enforcer Loops:** When `OptimizeGroup(G, ReqProps)` injects or evaluates a `Sort(ReqProps)` enforcer whose child is `G` itself, the child optimization task must request the **empty/unconstrained property set** `OptimizeGroup(G, EmptyProps, bound - sort_cost)`.
-- **Multi-Property Winner Cache:** A group's winner table must be keyed by `PropertySet` (`WinnerMap = std::map<PropertySet, Winner>`), because a suboptimal plan for `EmptyProps` (e.g., `IndexScan`) may be the optimal winner for `SortOrder(a ASC)`.
+- **Multi-Property Winner Cache:** A group's winner table must be keyed by `PropertySet`, because a plan that is suboptimal for `EmptyProps` (e.g., `IndexScan`) may be the optimal winner for `SortOrder(a ASC)`.
+- **Index Prefix Matching:** An `IndexScan` on `(a ASC, b DESC)` delivers `PropertySet({(a, ASC), (b, DESC)})`, which satisfies any prefix such as `(a ASC)` but not `(b DESC)` or `(a DESC)`.
 
-#### Unit Tests Defining "Done" (`tests/test_physical_properties.cpp`)
+#### Unit Tests Defining "Done" (`tests/test_physical_properties.cpp` - Part 1)
 1. `PhysicalProps.PrefixSatisfaction`: Verifies `(a ASC, b DESC)` satisfies `()`, `(a ASC)`, and `(a ASC, b DESC)`, but not `(b DESC)` or `(a DESC)`.
-2. `PhysicalProps.EnforcerInjectionWhenNoIndex`: Optimizing a query requiring `ORDER BY a ASC` on a table without an index on `a` injects `Sort(a ASC) -> SeqScan`.
-3. `PhysicalProps.IndexScanBeatsSeqScanPlusSort`: When an index on `a` exists and avoids a costly sort (or has high filter selectivity), `IndexScan` wins over `Sort -> SeqScan`.
-4. `PhysicalProps.SortMergeJoinPipeline`: Two tables with B-Tree indexes on their join keys select `SortMergeJoin(IndexScan, IndexScan)` without injecting redundant `Sort` enforcers; adding a `StreamAggregate` on the same key reuses the `SortMergeJoin` output sort order for free.
+2. `PhysicalProps.PropertyAwareRulesEmitCandidates`: Verifies `LogicalScanToIndexScanRule`, `LogicalJoinToSortMergeJoinRule`, and `LogicalAggToStreamAggRule` emit valid physical expressions with expected `ExprId`s.
 
 ---
 
-### Milestone 5: `std::pmr` Arena Optimization, Sanitizers, CLI & 6-Table Benchmarks
-**Objective:** Harden memory management with per-run arena allocation, build the `opt-cli` tool, verify clean sanitizer runs, and hit the `<50ms` 6-table bushy join performance target (PRD NFR-1 through NFR-5).
+### Milestone 6: `Sort` Enforcer Injection & End-to-End Physical Property Optimization
+**Objective:** Integrate physical property propagation and automatic `Sort` enforcer injection into the Cascades search engine (PRD FR-6.3).
 
 #### Concrete Deliverables & Files
-- `include/opt/common/arena.hpp`: `OptimizationContext` owning a `std::pmr::monotonic_buffer_resource` pre-allocated with a tuned initial block (e.g., 1–4 MB) and supplying `std::pmr::polymorphic_allocator` to `Memo` storage containers.
-- `src/cli/main.cpp`: `opt-cli` supporting `--catalog <file.json>`, `--query <file.json>`, `--dot <out.dot>`, `--left-deep`, and `--no-prune`, outputting the formatted physical plan tree, estimated costs/cardinalities, and telemetry summary.
-- `benchmarks/bench_join_enumeration.cpp`: Google Benchmark harness measuring P50/P99 latency and arena bytes allocated across 2-to-8 table chain, star, and clique join topologies (bushy vs. left-deep, pruning on vs. off).
+- `src/optimizer/optimizer.cpp`:
+  - Property requirement propagation and satisfaction checking in `OptimizeInputs` (e.g., `SortMergeJoin` requires sorted left/right inputs; `StreamAggregate` requires sorted input; `Filter`/`Project` pass through or preserve compatible sort orders).
+  - Automatic `Sort` enforcer injection in `OptimizeGroup` whenever `required_props` is non-empty, competing directly against native property-delivering plans (`IndexScan`, `SortMergeJoin`).
+  - `ExtractBestPlan(GroupId, PropertySet)` supporting root-level `ORDER BY` requirements.
 
 #### Key Invariants & Edge Cases
-- **Zero Dangling References After Arena Reset:** The extracted `PhysicalPlanNode` tree returned to the caller must either own its data via standard allocators or live inside the caller-scoped `OptimizationContext` lifetime.
-- **Small-Buffer / Flat Containers in Hot Paths:** Replace heap-chasing node structures in `Group`, `GroupExpression`, and `PropertySet` with flat `std::pmr::vector` or inline small vectors to maximize cache locality during `PatternBinder` and `OptimizeInputs` traversal.
+- **Preventing Infinite Enforcer Loops:** When `OptimizeGroup(G, ReqProps)` evaluates a `Sort(ReqProps)` enforcer whose child is `G` itself, the child optimization task must request the **empty/unconstrained property set** `OptimizeGroup(G, EmptyProps, bound - sort_cost)`.
+- **Cost Accounting for Enforcers:** `Sort` cost must be added on top of the child group's `EmptyProps` winner cost before comparing against native property-delivering candidates.
 
-#### Tests & Benchmarks Defining "Done" (`benchmarks/bench_join_enumeration.cpp` + CTest under ASan/UBSan)
-1. `Sanitizers.FullSuiteClean`: 100% of unit and property tests pass with `-fsanitize=address,undefined` and zero leak reports.
-2. `Benchmark.SixTableCliqueAndStarBushy`: Full bushy 6-table inner join optimization completes in **< 50ms** on a single core in Release mode (`-O3`).
-3. `CLI.EndToEndSmokeTest`: Running `opt-cli` on sample JSON catalog and query files exits with status 0, prints the physical plan and telemetry, and writes a valid `.dot` file.
+#### Unit Tests Defining "Done" (`tests/test_physical_properties.cpp` - Part 2)
+1. `PhysicalProps.EnforcerInjectionWhenNoIndex`: Optimizing a query requiring `ORDER BY a ASC` on a table without an index on `a` injects `Sort(a ASC) -> SeqScan`.
+2. `PhysicalProps.IndexScanBeatsSeqScanPlusSort`: When an index on `a` exists and avoids a costly sort, `IndexScan` wins over `Sort -> SeqScan`.
+3. `PhysicalProps.SortMergeJoinPipeline`: Two tables with B-Tree indexes on their join keys select `SortMergeJoin(IndexScan, IndexScan)` without injecting redundant `Sort` enforcers; adding a `StreamAggregate` on the same key reuses the `SortMergeJoin` output sort order for free.
+
+---
+
+### Milestone 7: `std::pmr` Arena Optimization & ASan/UBSan Verification
+**Objective:** Harden memory management with per-run `std::pmr::monotonic_buffer_resource` arena allocation and verify zero leaks or UB across the full test suite (PRD NFR-1, NFR-5).
+
+#### Concrete Deliverables & Files
+- `include/opt/common/arena.hpp`: `OptimizationContext` owning a `std::pmr::monotonic_buffer_resource` pre-allocated with a tuned initial block (e.g., 1–4 MB) and supplying `std::pmr::polymorphic_allocator` to `Memo` and search-stack containers.
+- `include/opt/memo/memo.hpp`, `group.hpp`, `group_expr.hpp`, `src/memo/memo.cpp`: Migrate hot-path vectors and tables to `std::pmr` containers backed by the arena.
+
+#### Key Invariants & Edge Cases
+- **Zero Dangling References After Arena Reset:** Extracted `PhysicalPlanNode` trees returned to the caller must own their data via standard allocators (or outlive the arena safely) so resetting/destroying `OptimizationContext` never leaves dangling pointers.
+- **Cache-Friendly Flat Containers:** Keep `GroupExpression` and `PropertySet` layouts compact to minimize allocations and maximize cache locality during `PatternBinder` and `OptimizeInputs`.
+
+#### Tests Defining "Done" (CTest under ASan/UBSan)
+1. `Arena.ScopedResetAndReuse`: Running multiple optimizations back-to-back with an `OptimizationContext` resets arena memory cleanly without leaks.
+2. `Sanitizers.FullSuiteClean`: 100% of unit and property tests across M1–M7 pass with `-DOPT_ENABLE_SANITIZERS=ON` (`-fsanitize=address,undefined`) and zero leak reports.
+
+---
+
+### Milestone 8: `opt-cli` Driver & 6-Table Bushy Join Benchmarks (`<50ms` Target)
+**Objective:** Build the standalone `opt-cli` driver and Google Benchmark suite, hitting the `<50ms` single-core latency target for 6-table bushy joins (PRD Section 3, NFR-3, Section 6).
+
+#### Concrete Deliverables & Files
+- `src/cli/main.cpp`: `opt-cli` supporting `--catalog <file.json>`, `--query <file.json>`, `--dot <out.dot>`, `--left-deep`, and `--no-prune`, outputting the formatted physical plan tree, estimated costs/cardinalities, and telemetry summary.
+- `include/opt/ir/plan_loader.hpp`, `src/ir/plan_loader.cpp` (or in `plan_builder.cpp`): JSON logical query plan loader for `opt-cli`.
+- `benchmarks/CMakeLists.txt`, `benchmarks/bench_join_enumeration.cpp`: Google Benchmark harness measuring latency and arena bytes allocated across 2-to-8 table chain, star, and clique join topologies (bushy vs. left-deep, pruning on vs. off).
+- `CMakeLists.txt`: Add `opt-cli` executable and `benchmarks` target (with `FetchContent` for `google/benchmark`).
+
+#### Tests & Benchmarks Defining "Done"
+1. `Benchmark.SixTableCliqueAndStarBushy`: Full bushy 6-table inner join optimization completes in **< 50ms** on a single core in Release mode (`-O3`).
+2. `CLI.EndToEndSmokeTest`: Running `opt-cli` on sample JSON catalog and query files exits with status 0, prints the physical plan and telemetry, and writes a valid `.dot` file.

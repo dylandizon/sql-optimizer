@@ -38,6 +38,11 @@ add_library(libopt
     src/ir/plan_builder.cpp
     src/memo/memo.cpp
     src/memo/dot_exporter.cpp
+    src/properties/logical_props.cpp
+    src/rules/pattern.cpp
+    src/rules/rule_set.cpp
+    src/rules/transformation_rules.cpp
+    src/rules/implementation_rules.cpp
 )
 
 target_include_directories(libopt
