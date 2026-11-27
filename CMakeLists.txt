@@ -29,13 +29,24 @@ FetchContent_Declare(
 )
 set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
 
-FetchContent_MakeAvailable(nlohmann_json googletest)
+# Google Benchmark
+FetchContent_Declare(
+    googlebenchmark
+    GIT_REPOSITORY https://github.com/google/benchmark.git
+    GIT_TAG v1.8.3
+    GIT_SHALLOW TRUE
+)
+set(BENCHMARK_ENABLE_TESTING OFF CACHE BOOL "" FORCE)
+set(BENCHMARK_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+
+FetchContent_MakeAvailable(nlohmann_json googletest googlebenchmark)
 
 add_library(libopt
     src/catalog/catalog.cpp
     src/catalog/catalog_loader.cpp
     src/ir/scalar_expr.cpp
     src/ir/plan_builder.cpp
+    src/ir/plan_loader.cpp
     src/memo/memo.cpp
     src/memo/dot_exporter.cpp
     src/properties/logical_props.cpp
@@ -62,5 +73,13 @@ target_link_libraries(libopt
 opt_set_project_warnings(libopt)
 opt_enable_sanitizers(libopt)
 
+add_executable(opt-cli
+    src/cli/main.cpp
+)
+target_link_libraries(opt-cli PRIVATE libopt)
+opt_set_project_warnings(opt-cli)
+opt_enable_sanitizers(opt-cli)
+
 enable_testing()
 add_subdirectory(tests)
+add_subdirectory(benchmarks)

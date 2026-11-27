@@ -1,0 +1,27 @@
+{
+  "tables": [
+    {
+      "name": "users",
+      "row_count": 10000,
+      "columns": [
+        { "name": "id", "type": "INT64", "stats": { "ndv": 10000, "min": 1, "max": 10000 } },
+        { "name": "age", "type": "INT64", "stats": { "ndv": 80, "min": 18, "max": 98 } }
+      ],
+      "indexes": [
+        { "name": "idx_users_id", "unique": true, "keys": ["id"] }
+      ]
+    },
+    {
+      "name": "orders",
+      "row_count": 250000,
+      "columns": [
+        { "name": "id", "type": "INT64", "stats": { "ndv": 250000 } },
+        { "name": "user_id", "type": "INT64", "stats": { "ndv": 10000 } },
+        { "name": "amount", "type": "FLOAT64", "stats": { "ndv": 5000, "min": 1, "max": 1000 } }
+      ],
+      "indexes": [
+        { "name": "idx_orders_uid", "unique": false, "keys": ["user_id"] }
+      ]
+    }
+  ]
+}

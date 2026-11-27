@@ -1,0 +1,24 @@
+{
+  "order_by": [
+    { "column": "users.id", "direction": "ASC" }
+  ],
+  "plan": {
+    "op": "Join",
+    "join_type": "INNER",
+    "condition": {
+      "op": "=",
+      "left": { "col": "users.id" },
+      "right": { "col": "orders.user_id" }
+    },
+    "left": {
+      "op": "Filter",
+      "predicate": {
+        "op": "<",
+        "left": { "col": "users.age" },
+        "right": { "literal": 30 }
+      },
+      "input": { "op": "Scan", "table": "users" }
+    },
+    "right": { "op": "Scan", "table": "orders" }
+  }
+}
